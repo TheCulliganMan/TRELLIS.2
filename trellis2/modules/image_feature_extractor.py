@@ -1,10 +1,18 @@
 from typing import *
+import os
 import torch
 import torch.nn.functional as F
 from torchvision import transforms
-from transformers import DINOv3ViTModel
+from transformers import AutoModel, DINOv3ViTModel
 import numpy as np
 from PIL import Image
+
+
+def _module_device(module: torch.nn.Module) -> torch.device:
+    try:
+        return next(module.parameters()).device
+    except StopIteration:
+        return torch.device("cpu")
 
 
 class DinoV2FeatureExtractor:
@@ -13,7 +21,11 @@ class DinoV2FeatureExtractor:
     """
     def __init__(self, model_name: str):
         self.model_name = model_name
-        self.model = torch.hub.load('facebookresearch/dinov2', model_name, pretrained=True)
+        self.hf_model = model_name.startswith("hf:")
+        if self.hf_model:
+            self.model = AutoModel.from_pretrained(model_name.removeprefix("hf:"))
+        else:
+            self.model = torch.hub.load('facebookresearch/dinov2', model_name, pretrained=True)
         self.model.eval()
         self.transform = transforms.Compose([
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
@@ -46,12 +58,15 @@ class DinoV2FeatureExtractor:
             image = [i.resize((518, 518), Image.LANCZOS) for i in image]
             image = [np.array(i.convert('RGB')).astype(np.float32) / 255 for i in image]
             image = [torch.from_numpy(i).permute(2, 0, 1).float() for i in image]
-            image = torch.stack(image).cuda()
+            image = torch.stack(image).to(_module_device(self.model))
         else:
             raise ValueError(f"Unsupported type of image: {type(image)}")
         
-        image = self.transform(image).cuda()
-        features = self.model(image, is_training=True)['x_prenorm']
+        image = self.transform(image).to(_module_device(self.model))
+        if self.hf_model:
+            features = self.model(image).last_hidden_state
+        else:
+            features = self.model(image, is_training=True)['x_prenorm']
         patchtokens = F.layer_norm(features, features.shape[-1:])
         return patchtokens
     
@@ -62,6 +77,13 @@ class DinoV3FeatureExtractor:
     """
     def __init__(self, model_name: str, image_size=512):
         self.model_name = model_name
+        fallback = os.environ.get("TRELLIS_DINOV3_FALLBACK")
+        self.fallback = None
+        if fallback:
+            print(f"[TRELLIS] using experimental DINOv3 fallback: {fallback}", flush=True)
+            self.fallback = DinoV2FeatureExtractor(fallback)
+            self.image_size = image_size
+            return
         self.model = DINOv3ViTModel.from_pretrained(model_name)
         self.model.eval()
         self.image_size = image_size
@@ -70,12 +92,21 @@ class DinoV3FeatureExtractor:
         ])
 
     def to(self, device):
+        if self.fallback is not None:
+            self.fallback.to(device)
+            return
         self.model.to(device)
 
     def cuda(self):
+        if self.fallback is not None:
+            self.fallback.cuda()
+            return
         self.model.cuda()
 
     def cpu(self):
+        if self.fallback is not None:
+            self.fallback.cpu()
+            return
         self.model.cpu()
 
     def extract_features(self, image: torch.Tensor) -> torch.Tensor:
@@ -102,6 +133,8 @@ class DinoV3FeatureExtractor:
         Returns:
             A tensor of shape (B, N, D) where N is the number of patches and D is the feature dimension.
         """
+        if self.fallback is not None:
+            return self.fallback(image)
         if isinstance(image, torch.Tensor):
             assert image.ndim == 4, "Image tensor should be batched (B, C, H, W)"
         elif isinstance(image, list):
@@ -109,10 +142,10 @@ class DinoV3FeatureExtractor:
             image = [i.resize((self.image_size, self.image_size), Image.LANCZOS) for i in image]
             image = [np.array(i.convert('RGB')).astype(np.float32) / 255 for i in image]
             image = [torch.from_numpy(i).permute(2, 0, 1).float() for i in image]
-            image = torch.stack(image).cuda()
+            image = torch.stack(image).to(_module_device(self.model))
         else:
             raise ValueError(f"Unsupported type of image: {type(image)}")
         
-        image = self.transform(image).cuda()
+        image = self.transform(image).to(_module_device(self.model))
         features = self.extract_features(image)
         return features

@@ -1,5 +1,6 @@
 from typing import *
 import torch
+import torch.nn.functional as F
 import math
 from .. import SparseTensor
 from .. import config
@@ -49,7 +50,9 @@ def calc_window_partition(
     mask = seq_lens != 0
     seq_lens = seq_lens[mask]
     
-    if config.ATTN == 'xformers':
+    if config.ATTN == 'torch':
+        attn_func_args = {}
+    elif config.ATTN == 'xformers':
         if 'xops' not in globals():
             import xformers.ops as xops
         attn_func_args = {
@@ -101,7 +104,20 @@ def sparse_windowed_scaled_dot_product_self_attention(
                     f"SparseWindowedScaledDotProductSelfAttention: window size exceeded"
             start += seq_lens[i]
 
-    if config.ATTN == 'xformers':
+    if config.ATTN == 'torch':
+        q, k, v = qkv_feats.unbind(dim=1)
+        out_chunks = []
+        start = 0
+        for seq_len in seq_lens:
+            seq_len = int(seq_len)
+            q_i = q[start:start + seq_len].permute(1, 0, 2).unsqueeze(0)
+            k_i = k[start:start + seq_len].permute(1, 0, 2).unsqueeze(0)
+            v_i = v[start:start + seq_len].permute(1, 0, 2).unsqueeze(0)
+            out_i = F.scaled_dot_product_attention(q_i, k_i, v_i)
+            out_chunks.append(out_i.squeeze(0).permute(1, 0, 2))
+            start += seq_len
+        out = torch.cat(out_chunks, dim=0)
+    elif config.ATTN == 'xformers':
         if 'xops' not in globals():
             import xformers.ops as xops
         q, k, v = qkv_feats.unbind(dim=1)                                               # [M, H, C]
@@ -168,7 +184,23 @@ def sparse_windowed_scaled_dot_product_cross_attention(
     q_feats = q.feats[q_fwd_indices]      # [M, H, C]
     kv_feats = kv.feats[kv_fwd_indices]    # [M, 2, H, C]
 
-    if config.ATTN == 'xformers':
+    if config.ATTN == 'torch':
+        k, v = kv_feats.unbind(dim=1)
+        out_chunks = []
+        q_start = 0
+        kv_start = 0
+        for q_len, kv_len in zip(q_seq_lens, kv_seq_lens):
+            q_len = int(q_len)
+            kv_len = int(kv_len)
+            q_i = q_feats[q_start:q_start + q_len].permute(1, 0, 2).unsqueeze(0)
+            k_i = k[kv_start:kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            v_i = v[kv_start:kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            out_i = F.scaled_dot_product_attention(q_i, k_i, v_i)
+            out_chunks.append(out_i.squeeze(0).permute(1, 0, 2))
+            q_start += q_len
+            kv_start += kv_len
+        out = torch.cat(out_chunks, dim=0)
+    elif config.ATTN == 'xformers':
         if 'xops' not in globals():
             import xformers.ops as xops
         k, v = kv_feats.unbind(dim=1)                                                   # [M, H, C]

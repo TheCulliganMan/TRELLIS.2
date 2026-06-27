@@ -684,7 +684,7 @@ class SparseTensor(VarLenTensor):
         else:
             spatial_shape = self.spatial_shape
             ret = torch.zeros(*self.shape, *spatial_shape, dtype=self.dtype, device=self.device)
-            idx = [self.coords[:, 0], slice(None)] + self.coords[:, 1:].unbind(1)
+            idx = [self.coords[:, 0], slice(None)] + list(self.coords[:, 1:].unbind(1))
             ret[tuple(idx)] = self.feats
             return ret
 

@@ -62,8 +62,13 @@ def from_pretrained(path: str, **kwargs):
 
     with open(config_file, 'r') as f:
         config = json.load(f)
+    if os.environ.get("TRELLIS_FAST_LOAD") == "1" and "initialization" in config.get("args", {}):
+        config["args"]["initialization"] = "none"
+    print(f"[TRELLIS] constructing {config['name']} from {path}", flush=True)
     model = __getattr__(config['name'])(**config['args'], **kwargs)
+    print(f"[TRELLIS] loading weights from {model_file}", flush=True)
     model.load_state_dict(load_file(model_file), strict=False)
+    print(f"[TRELLIS] loaded {config['name']}", flush=True)
 
     return model
 

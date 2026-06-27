@@ -1,8 +1,19 @@
 from typing import *
 import torch
 from ..voxel import Voxel
-import cumesh
-from flex_gemm.ops.grid_sample import grid_sample_3d
+try:
+    import cumesh
+except ImportError:
+    cumesh = None
+try:
+    from flex_gemm.ops.grid_sample import grid_sample_3d
+except ImportError:
+    grid_sample_3d = None
+
+
+def _require_cumesh():
+    if cumesh is None:
+        raise RuntimeError("cumesh is required for this mesh operation and is not available on Metal.")
 
 
 class Mesh:
@@ -33,6 +44,7 @@ class Mesh:
         return self.to('cpu')
     
     def fill_holes(self, max_hole_perimeter=3e-2):
+        _require_cumesh()
         vertices = self.vertices.cuda()
         faces = self.faces.cuda()
         
@@ -57,6 +69,7 @@ class Mesh:
         self.faces = new_faces.to(self.device)
         
     def remove_faces(self, face_mask: torch.Tensor):
+        _require_cumesh()
         vertices = self.vertices.cuda()
         faces = self.faces.cuda()
         
@@ -69,6 +82,7 @@ class Mesh:
         self.faces = new_faces.to(self.device)
         
     def simplify(self, target=1000000, verbose: bool=False, options: dict={}):
+        _require_cumesh()
         vertices = self.vertices.cuda()
         faces = self.faces.cuda()
         
@@ -220,6 +234,8 @@ class MeshWithVoxel(Mesh, Voxel):
         )
         
     def query_attrs(self, xyz):
+        if grid_sample_3d is None:
+            raise RuntimeError("flex_gemm is required for MeshWithVoxel.query_attrs and is not available on Metal.")
         grid = ((xyz - self.origin) / self.voxel_size).reshape(1, -1, 3)
         vertex_attrs = grid_sample_3d(
             self.attrs,

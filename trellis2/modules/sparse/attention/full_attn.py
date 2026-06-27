@@ -1,5 +1,6 @@
 from typing import *
 import torch
+import torch.nn.functional as F
 from .. import VarLenTensor
 from .. import config
 
@@ -169,7 +170,27 @@ def sparse_scaled_dot_product_attention(*args, **kwargs):
             k = k.reshape(N * L, H, CI)     # [T_KV, H, Ci]
             v = v.reshape(N * L, H, CO)     # [T_KV, H, Co]
 
-    if config.ATTN == 'xformers':
+    if config.ATTN == 'torch':
+        if num_all_args == 1:
+            q, k, v = qkv.unbind(dim=1)
+        elif num_all_args == 2:
+            k, v = kv.unbind(dim=1)
+
+        out_chunks = []
+        q_start = 0
+        kv_start = 0
+        for q_len, kv_len in zip(q_seqlen, kv_seqlen):
+            q_len = int(q_len)
+            kv_len = int(kv_len)
+            q_i = q[q_start:q_start + q_len].permute(1, 0, 2).unsqueeze(0)
+            k_i = k[kv_start:kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            v_i = v[kv_start:kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            out_i = F.scaled_dot_product_attention(q_i, k_i, v_i)
+            out_chunks.append(out_i.squeeze(0).permute(1, 0, 2))
+            q_start += q_len
+            kv_start += kv_len
+        out = torch.cat(out_chunks, dim=0)
+    elif config.ATTN == 'xformers':
         if 'xops' not in globals():
             import xformers.ops as xops
         if num_all_args == 1:
